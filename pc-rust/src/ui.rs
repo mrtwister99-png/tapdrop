@@ -9,6 +9,8 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 static QUITTING: AtomicBool = AtomicBool::new(false);
+/// Okno je schované do tray – příkaz Visible(false) se posílá jen jednou (jinak smyčka překreslování = 100 % CPU).
+static HIDDEN: AtomicBool = AtomicBool::new(false);
 
 const ACCENT: Color32 = Color32::from_rgb(64, 88, 199);
 const OK_GREEN: Color32 = Color32::from_rgb(46, 179, 101);
@@ -94,6 +96,8 @@ struct TapDropApp {
     last_size_change: Option<Instant>,
     odhoz_text: String,
     odhoz_remote: String,
+    dir_edit: Option<String>,
+    dir_edit_fresh: bool,
 }
 
 impl TapDropApp {
@@ -120,6 +124,8 @@ impl TapDropApp {
             last_size_change: None,
             odhoz_text: String::new(),
             odhoz_remote: String::new(),
+            dir_edit: None,
+            dir_edit_fresh: false,
         }
     }
 
@@ -215,6 +221,7 @@ fn make_tray(ctx: &egui::Context, shared: Arc<Shared>) -> Option<TrayIcon> {
 }
 
 fn show_window(ctx: &egui::Context) {
+    HIDDEN.store(false, Ordering::SeqCst);
     sys::win_show();
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -278,8 +285,14 @@ impl eframe::App for TapDropApp {
         if close_req && !QUITTING.load(Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            HIDDEN.store(true, Ordering::SeqCst);
         } else if minimized {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            if !HIDDEN.swap(true, Ordering::SeqCst) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+        } else if HIDDEN.load(Ordering::SeqCst) && inner.is_some() {
+            // okno bylo obnoveno jinak než přes tray
+            HIDDEN.store(false, Ordering::SeqCst);
         }
 
         // --- pamatuj velikost okna
@@ -324,7 +337,9 @@ impl eframe::App for TapDropApp {
             let g = self.shared.lock();
             (g.config.clone(), g.queue.clone(), g.received.clone(), g.progress.clone(), g.history.clone())
         };
-        if !progress.is_empty() {
+        if HIDDEN.load(Ordering::SeqCst) {
+            ctx.request_repaint_after(Duration::from_secs(5));
+        } else if !progress.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(150));
         } else {
             ctx.request_repaint_after(Duration::from_secs(2));
@@ -620,8 +635,59 @@ impl TapDropApp {
             ui.label(RichText::new("Nastavení").strong().size(18.0));
             card(ui, |ui| {
                 ui.label(RichText::new("Složka pro přijaté soubory").strong());
-                ui.label(RichText::new(cfg.download_dir.display().to_string()).monospace());
+                if let Some(buf) = self.dir_edit.as_mut() {
+                    let id = egui::Id::new("dir_edit");
+                    let out = egui::TextEdit::singleline(buf)
+                        .id(id)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(f32::INFINITY)
+                        .show(ui);
+                    if self.dir_edit_fresh {
+                        // celá cesta rovnou označená
+                        out.response.request_focus();
+                        let mut st = out.state.clone();
+                        let end = buf.chars().count();
+                        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(end),
+                        )));
+                        st.store(ui.ctx(), id);
+                        self.dir_edit_fresh = false;
+                    }
+                    let enter = out.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    let mut save = enter;
+                    let mut cancel = esc;
+                    ui.horizontal(|ui| {
+                        if ui.button("Uložit").clicked() {
+                            save = true;
+                        }
+                        if ui.button("Zrušit").clicked() {
+                            cancel = true;
+                        }
+                    });
+                    if save {
+                        let d = std::path::PathBuf::from(buf.trim());
+                        if d.as_os_str().is_empty() {
+                            self.say("Cesta je prázdná");
+                        } else if let Err(e) = std::fs::create_dir_all(&d) {
+                            self.say(format!("Složku nelze vytvořit: {e}"));
+                        } else {
+                            self.shared.lock().config.download_dir = d;
+                            self.shared.save_config();
+                            self.dir_edit = None;
+                        }
+                    } else if cancel {
+                        self.dir_edit = None;
+                    }
+                } else {
+                    ui.label(RichText::new(cfg.download_dir.display().to_string()).monospace());
+                }
                 ui.horizontal(|ui| {
+                    if ui.button("Upravit").clicked() {
+                        self.dir_edit = Some(cfg.download_dir.display().to_string());
+                        self.dir_edit_fresh = true;
+                    }
                     if ui.button("Změnit…").clicked() {
                         if let Some(d) = rfd::FileDialog::new().set_directory(&cfg.download_dir).pick_folder() {
                             let _ = std::fs::create_dir_all(&d);
