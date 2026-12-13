@@ -55,6 +55,8 @@ Soubor `local.properties` s cestou k Android SDK si Android Studio vytvoří sam
 4. **Test PC → telefon bez potvrzení.** Přetáhni soubor do okna TapDrop na PC → během pár sekund ho telefon sám stáhne (notifikace „Staženo: X souborů“), soubor zmizí z fronty „Čeká na stažení“.
 5. **Test textu Odhoz.** V telefonu otevři záložku *Odhoz*, napiš text a stiskni „Odeslat text“; na PC otevři záložku *Odhoz* a text se objeví. Můžeš také napsat text na PC a načíst ho v telefonu. Maximální velikost textu je 1 MiB.
 
+**Sdílení z galerie:** v galerii nebo správci souborů označ soubory → **Sdílet** → **TapDrop**. Otevře se záložka *Odeslat* se soubory ve frontě, stačí stisknout „Odeslat do notebooku“. Sdílený text nebo odkaz se vloží do záložky *Odhoz*.
+
 Automatické stahování a běh na pozadí jdou vypnout v *Nastavení* aplikace (výchozí je zapnuto). Telefon přenos vždy spouští i ručně tlačítkem „Stáhnout teď“.
 
 ## Jak to funguje

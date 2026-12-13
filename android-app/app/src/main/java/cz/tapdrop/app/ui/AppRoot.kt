@@ -88,7 +88,11 @@ fun AppRoot() {
     val nav = rememberNavController()
     val snack = remember { SnackbarHostState() }
     val pending by NavBus.route.collectAsState()
-    LaunchedEffect(pending) {
+    val entry by nav.currentBackStackEntryAsState()
+    val current = entry?.destination?.route
+    // při studeném startu se čeká, až NavHost nastaví graf
+    LaunchedEffect(pending, current == null) {
+        if (current == null) return@LaunchedEffect
         pending?.let { r ->
             nav.navigate(r) {
                 launchSingleTop = true
@@ -97,8 +101,6 @@ fun AppRoot() {
             NavBus.route.value = null
         }
     }
-    val entry by nav.currentBackStackEntryAsState()
-    val current = entry?.destination?.route
     val isTab = tabs.any { it.route == current }
 
     Scaffold(

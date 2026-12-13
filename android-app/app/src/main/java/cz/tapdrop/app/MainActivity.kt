@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import cz.tapdrop.app.transfer.PollService
+import cz.tapdrop.app.transfer.ShareImport
 import cz.tapdrop.app.ui.AppRoot
 import cz.tapdrop.app.ui.NavBus
 import cz.tapdrop.app.ui.TapTheme
@@ -27,7 +28,9 @@ class MainActivity : ComponentActivity() {
         if (perms.isNotEmpty()) permLauncher.launch(perms.toTypedArray())
 
         setContent { TapTheme { AppRoot() } }
-        handleIntent(intent)
+        // po obnovení aktivity (nebo spuštění z nedávných) se sdílené soubory nesmí načíst znovu
+        val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromRecents) handleIntent(intent)
     }
 
     override fun onStart() {
@@ -42,6 +45,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(i: Intent?) {
-        i?.getStringExtra("route")?.let { NavBus.route.value = it }
+        if (i == null) return
+        val route = ShareImport.handle(this, i) ?: i.getStringExtra("route")
+        route?.let { NavBus.route.value = it }
     }
 }

@@ -82,6 +82,7 @@ import cz.tapdrop.app.net.czFiles
 import cz.tapdrop.app.net.humanSize
 import cz.tapdrop.app.transfer.FileMeta
 import cz.tapdrop.app.transfer.PollBus
+import cz.tapdrop.app.transfer.ShareImport
 import cz.tapdrop.app.transfer.TransferBus
 import cz.tapdrop.app.transfer.TransferService
 import kotlinx.coroutines.delay
@@ -176,6 +177,7 @@ fun SendScreen(nav: NavController) {
     val ctx = LocalContext.current
     val prefs = TapApp.prefs
     val ui by TransferBus.ui.collectAsState()
+    val importing by ShareImport.pending.collectAsState()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         uris.forEach { u ->
@@ -196,10 +198,14 @@ fun SendScreen(nav: NavController) {
                 Icon(Icons.Rounded.UploadFile, null); Spacer(Modifier.size(8.dp)); Text("Vybrat soubory")
             }
             if (prefs.queue.isNotEmpty()) {
-                TextButton(onClick = { prefs.queue.clear(); prefs.saveQueue() }) { Text("Vyprázdnit") }
+                TextButton(onClick = {
+                    prefs.queue.forEach { ShareImport.discard(ctx, it) }
+                    prefs.queue.clear(); prefs.saveQueue()
+                }) { Text("Vyprázdnit") }
             }
         }
         Spacer(Modifier.height(8.dp))
+        if (importing > 0) Text("Připravuji sdílené soubory… (zbývá $importing)", Modifier.padding(bottom = 8.dp))
 
         if (prefs.queue.isEmpty()) {
             EmptyState(Icons.Rounded.Description, "Žádné soubory", "Vyber soubory (jakýkoli typ, i víc najednou) a stiskni „Odeslat do notebooku“.", Modifier.weight(1f))
@@ -214,7 +220,7 @@ fun SendScreen(nav: NavController) {
                                 Text(name, maxLines = 1, style = MaterialTheme.typography.bodyLarge)
                                 Text(humanSize(size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            IconButton(onClick = { prefs.queue.remove(s); prefs.saveQueue() }) { Icon(Icons.Rounded.Close, "Odebrat") }
+                            IconButton(onClick = { prefs.queue.remove(s); prefs.saveQueue(); ShareImport.discard(ctx, s) }) { Icon(Icons.Rounded.Close, "Odebrat") }
                         }
                     }
                 }
@@ -236,7 +242,7 @@ fun SendScreen(nav: NavController) {
                     }
                 },
                 Modifier.fillMaxWidth().height(56.dp),
-                enabled = prefs.queue.isNotEmpty() && !ui.active,
+                enabled = prefs.queue.isNotEmpty() && !ui.active && importing == 0,
             ) {
                 Icon(Icons.AutoMirrored.Rounded.Send, null); Spacer(Modifier.size(8.dp))
                 Text(
@@ -277,7 +283,16 @@ fun OdhozScreen(snack: SnackbarHostState) {
         }
     }
 
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(Unit) { if (ShareImport.text.value == null) load() }
+
+    val shared by ShareImport.text.collectAsState()
+    LaunchedEffect(shared) {
+        shared?.let {
+            text = it
+            status = "Sdílený text – stiskni „Odeslat text“"
+            ShareImport.text.value = null
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),

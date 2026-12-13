@@ -1,5 +1,6 @@
 package cz.tapdrop.app.transfer
 
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -20,6 +21,7 @@ import okhttp3.MultipartBody
 import okhttp3.RequestBody
 import okio.BufferedSink
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 
@@ -27,6 +29,10 @@ object FileMeta {
     fun query(ctx: Context, uri: Uri): Pair<String, Long> {
         var name = uri.lastPathSegment ?: "soubor"
         var size = -1L
+        if (uri.scheme == ContentResolver.SCHEME_FILE) { // kopie ze sdílení
+            val f = File(uri.path.orEmpty())
+            return f.name to f.length()
+        }
         runCatching {
             ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
@@ -103,6 +109,7 @@ class Transfer(private val ctx: Context, private val prefs: Prefs, private val h
                 uploadOne(api, uri, name, size, i + 1, uris.size)
                 history.add(HistoryItem(name, size, sent = true, ok = true, time = System.currentTimeMillis()))
                 prefs.queue.remove(s); prefs.saveQueue()
+                ShareImport.discard(ctx, s)
                 okCount++
             } catch (e: TapError) {
                 history.add(HistoryItem(name, size, true, false, System.currentTimeMillis(), e.message ?: ""))
