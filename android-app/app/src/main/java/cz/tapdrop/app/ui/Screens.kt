@@ -82,6 +82,7 @@ import cz.tapdrop.app.net.czFiles
 import cz.tapdrop.app.net.humanSize
 import cz.tapdrop.app.transfer.FileMeta
 import cz.tapdrop.app.transfer.PollBus
+import cz.tapdrop.app.transfer.PollService
 import cz.tapdrop.app.transfer.ShareImport
 import cz.tapdrop.app.transfer.TransferBus
 import cz.tapdrop.app.transfer.TransferService
@@ -96,12 +97,46 @@ fun HomeScreen(nav: NavController) {
     val ui by TransferBus.ui.collectAsState()
     val result by TransferBus.result.collectAsState()
     val connected by PollBus.connected.collectAsState()
+    val scope = rememberCoroutineScope()
+    var reconnecting by remember { mutableStateOf(false) }
+    var reconnectError by remember { mutableStateOf<String?>(null) }
+
+    fun reconnect() {
+        scope.launch {
+            reconnecting = true
+            reconnectError = null
+            PollService.stop(ctx)
+            PollBus.connected.value = null
+            try {
+                Discovery.connect(ctx, prefs)
+                PollBus.connected.value = true
+            } catch (e: TapError) {
+                PollBus.connected.value = false
+                reconnectError = "${e.title}. ${TapError.hint(e.kind)}"
+            } catch (e: Exception) {
+                PollBus.connected.value = false
+                reconnectError = "Spojení selhalo: ${e.message ?: "neznámá chyba"}"
+            } finally {
+                PollService.start(ctx)
+                reconnecting = false
+            }
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Hero(paired = prefs.paired, connected = connected, active = ui.active)
+
+        if (prefs.paired) {
+            Button(onClick = { reconnect() }, Modifier.fillMaxWidth(), enabled = !reconnecting && !ui.active) {
+                Icon(Icons.Rounded.Refresh, null)
+                Spacer(Modifier.size(8.dp))
+                Text(if (reconnecting) "Připojuji…" else "Připojit znovu")
+            }
+            reconnectError?.let { if (connected != true) Text(it, color = WarnRed) }
+        }
 
         if (ui.active) TransferCard(ui)
         result?.let { if (!ui.active) ResultCard(it, onDismiss = { TransferBus.setResult(null) }) }
@@ -120,7 +155,7 @@ fun HomeScreen(nav: NavController) {
                     Text("Spárováno", style = MaterialTheme.typography.titleMedium)
                     Text("Notebook ${prefs.notebookId} · ${prefs.host}:${prefs.port}", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Soubory přetažené do okna TapDrop na notebooku se sem stáhnou samy. Odesílání je v záložce Odeslat.",
+                        "Soubory z notebooku se sem stáhnou, jakmile v okně TapDrop klikneš na „Odeslat do telefonu“. Odesílání z telefonu je v záložce Odeslat.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -389,7 +424,7 @@ fun ReceivedScreen(snack: SnackbarHostState) {
                 when {
                     loading && p == null -> Text("Zjišťuji…")
                     e != null -> Text("${e.title}. ${TapError.hint(e.kind)}", color = WarnRed)
-                    p != null && p.isEmpty() -> Text("Nic nečeká. Přetáhni soubory do okna TapDrop na notebooku.")
+                    p != null && p.isEmpty() -> Text("Nic nečeká. Na notebooku přidej soubory a klikni na „Odeslat do telefonu“.")
                     p != null -> {
                         Text("${czFiles(p.size)} (${humanSize(p.sumOf { it.size })})")
                         p.take(5).forEach { Text("• ${it.name}", style = MaterialTheme.typography.bodySmall, maxLines = 1) }
@@ -405,7 +440,7 @@ fun ReceivedScreen(snack: SnackbarHostState) {
         }
         Spacer(Modifier.height(10.dp))
         if (received.isEmpty()) {
-            EmptyState(Icons.Rounded.CloudDownload, "Zatím nic nepřišlo", "Soubory přetažené do okna TapDrop na notebooku se stáhnou samy.", Modifier.weight(1f))
+            EmptyState(Icons.Rounded.CloudDownload, "Zatím nic nepřišlo", "Soubory z notebooku se stáhnou po kliknutí na „Odeslat do telefonu“.", Modifier.weight(1f))
         } else {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(received) { h -> HistoryRow(h) { openFile(ctx, h.uri, snack, scope) } }

@@ -3,7 +3,7 @@
 Přenos souborů mezi telefonem a notebookem v **lokální WiFi** – spárování jedním naskenováním QR kódu, pak už to jede samo. Žádný cloud, žádný internet, žádné NFC.
 
 * **Telefon → notebook:** v aplikaci vybereš soubory a stiskneš „Odeslat do notebooku“. Uloží se do `~/TapDrop` na PC.
-* **Notebook → telefon (bez potvrzení):** přetáhneš soubory do okna TapDrop na PC a telefon si je **hned sám stáhne** do `Stažené/TapDrop` – žádný dialog. Telefon na pozadí hlídá notebook (zapnuto ve výchozím stavu).
+* **Notebook → telefon:** přetáhneš soubory do okna TapDrop na PC, klikneš na **Odeslat do telefonu** a telefon si je **sám stáhne** do `Stažené/TapDrop` – žádný dialog. Telefon na pozadí hlídá notebook (zapnuto ve výchozím stavu).
 * **Obousměrný text „Odhoz“:** na telefonu i PC můžeš psát text, odeslat ho na druhou stranu a zkopírovat celý obsah nebo jeho označenou část.
 
 ## Struktura repozitáře
@@ -52,7 +52,7 @@ Soubor `local.properties` s cestou k Android SDK si Android Studio vytvoří sam
 1. **Spusť PC program** (`TapDrop.exe`). Při prvním spuštění povol Windows Firewall pro *soukromé sítě*. V okně uvidíš „● Běží“, IP, `NOTEBOOK_ID`, `TOKEN` a QR kód. Okno má záložky Přehled, Odhoz, Historie a Nastavení; zavření okna program skryje do lišty u hodin.
 2. **Spáruj telefon přes QR.** V aplikaci *Domů* → **Spárovat s notebookem** → naskenuj QR z okna PC. Hotovo, telefon i notebook musí být ve stejné WiFi.
 3. **Test telefon → PC.** Záložka *Odeslat* → vyber soubor → **Odeslat do notebooku**. Uvidíš % / rychlost / zbývající čas, notifikaci „Odesláno“ a soubor je v `~/TapDrop` i v okně PC.
-4. **Test PC → telefon bez potvrzení.** Přetáhni soubor do okna TapDrop na PC → během pár sekund ho telefon sám stáhne (notifikace „Staženo: X souborů“), soubor zmizí z fronty „Čeká na stažení“.
+4. **Test PC → telefon.** Přetáhni soubor do okna TapDrop na PC a klikni na **Odeslat do telefonu** → během pár sekund ho telefon sám stáhne (notifikace „Staženo: X souborů“), soubor zmizí z fronty „Čeká na stažení“.
 5. **Test textu Odhoz.** V telefonu otevři záložku *Odhoz*, napiš text a stiskni „Odeslat text“; na PC otevři záložku *Odhoz* a text se objeví. Můžeš také napsat text na PC a načíst ho v telefonu. Maximální velikost textu je 1 MiB.
 
 **Sdílení z galerie:** v galerii nebo správci souborů označ soubory → **Sdílet** → **TapDrop**. Otevře se záložka *Odeslat* se soubory ve frontě, stačí stisknout „Odeslat do notebooku“. Sdílený text nebo odkaz se vloží do záložky *Odhoz*.

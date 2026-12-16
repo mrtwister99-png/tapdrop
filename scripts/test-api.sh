@@ -30,7 +30,7 @@ curl -s -H "$H" -F "file=@$TMP;filename=../../evil/passwd.txt" "$BASE/upload"; e
 rm -f "$TMP"
 
 echo
-echo "== Pro test stažení přetáhni soubor do okna TapDrop a pak:"
+echo "== Pro test stažení přetáhni soubor do okna TapDrop, klikni na Odeslat do telefonu a pak:"
 echo "   curl -H \"$H\" $BASE/pending"
 echo "   curl -H \"$H\" -o stazeno.bin $BASE/download/<id>"
 echo "   curl -H \"$H\" -X POST $BASE/ack/<id>"

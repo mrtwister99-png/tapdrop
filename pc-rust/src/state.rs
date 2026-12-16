@@ -45,6 +45,9 @@ pub struct QueueItem {
     pub name: String,
     pub path: PathBuf,
     pub size: u64,
+    /// true = uživatel klikl na „Odeslat“, telefon si soubor smí stáhnout.
+    #[serde(default)]
+    pub ready: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -281,7 +284,7 @@ impl Shared {
             if g.queue.iter().any(|q| q.path == path) {
                 return Ok(());
             }
-            g.queue.push(QueueItem { id: gen_id(), name, path: path.to_path_buf(), size: meta.len() });
+            g.queue.push(QueueItem { id: gen_id(), name, path: path.to_path_buf(), size: meta.len(), ready: false });
             if let Some(parent) = path.parent() {
                 g.config.last_folder = Some(parent.to_path_buf());
             }
@@ -290,6 +293,15 @@ impl Shared {
         self.save_config();
         tracing::info!("Do fronty přidáno: {}", path.display());
         Ok(())
+    }
+
+    /// Uvolní všechny připravené soubory telefonu (tlačítko „Odeslat do telefonu“).
+    pub fn send_queue(&self) {
+        for q in self.lock().queue.iter_mut() {
+            q.ready = true;
+        }
+        self.save_queue();
+        tracing::info!("Fronta odeslána telefonu");
     }
 
     pub fn add_history(&self, name: &str, size: u64, from_phone: bool) {

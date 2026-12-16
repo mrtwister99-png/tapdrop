@@ -849,8 +849,6 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.29.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ac2645a9bf4826eb4e91488b1f17b8eaddeef09396706b2f14066461338e24f"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -3463,7 +3461,7 @@ dependencies = [
 
 [[package]]
 name = "tapdrop"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "axum",
  "dirs 5.0.1",

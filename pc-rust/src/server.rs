@@ -126,7 +126,7 @@ async fn pending(State(s): State<S>) -> Response {
         .lock()
         .queue
         .iter()
-        .filter(|q| q.path.is_file())
+        .filter(|q| q.ready && q.path.is_file())
         .map(|q| json!({"id": q.id, "name": q.name, "size": std::fs::metadata(&q.path).map(|m| m.len()).unwrap_or(q.size)}))
         .collect();
     Json(items).into_response()

@@ -491,7 +491,7 @@ impl TapDropApp {
         ui.painter().text(
             rect.center() + Vec2::new(0.0, 18.0),
             egui::Align2::CENTER_CENTER,
-            "nebo klikni a vyber je · pak stačí přiložit telefon k tagu",
+            "nebo klikni a vyber je · telefon je dostane po kliknutí na Odeslat",
             egui::FontId::proportional(14.0),
             Color32::GRAY,
         );
@@ -513,17 +513,26 @@ impl TapDropApp {
         ui.columns(2, |cols| {
             // --- čeká na stažení
             let ui = &mut cols[0];
-            ui.label(RichText::new(format!("Čeká na stažení ({})", queue.len())).strong().size(16.0));
+            ui.label(RichText::new(format!("Soubory pro telefon ({})", queue.len())).strong().size(16.0));
+            let unsent = queue.iter().filter(|q| !q.ready).count();
+            if unsent > 0 {
+                let btn = egui::Button::new(RichText::new(format!("Odeslat do telefonu ({unsent})")).color(Color32::WHITE).strong())
+                    .fill(ACCENT);
+                if ui.add_sized([ui.available_width(), 36.0], btn).clicked() {
+                    self.shared.send_queue();
+                }
+            }
             egui::ScrollArea::vertical().id_salt("q").show(ui, |ui| {
                 if queue.is_empty() {
-                    empty_state(ui, "Fronta je prázdná", "Přetáhni sem soubory a přilož telefon k tagu.");
+                    empty_state(ui, "Fronta je prázdná", "Přetáhni sem soubory a klikni na „Odeslat do telefonu“.");
                 }
                 for q in queue {
                     card(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(RichText::new(&q.name).strong());
-                                ui.label(RichText::new(human_size(q.size)).weak().small());
+                                let state = if q.ready { "čeká na telefon" } else { "neodesláno" };
+                                ui.label(RichText::new(format!("{} · {state}", human_size(q.size))).weak().small());
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.small_button("Odebrat").clicked() {
@@ -544,7 +553,7 @@ impl TapDropApp {
             egui::ScrollArea::vertical().id_salt("r").show(ui, |ui| {
                 let uploads: Vec<&Progress> = progress.values().filter(|p| p.upload).collect();
                 if received.is_empty() && uploads.is_empty() {
-                    empty_state(ui, "Zatím nic nepřišlo", "V telefonu vyber soubor, stiskni „Připraveno k odeslání“ a přilož telefon k tagu.");
+                    empty_state(ui, "Zatím nic nepřišlo", "V telefonu vyber soubor a stiskni „Odeslat do notebooku“.");
                 }
                 for p in uploads {
                     card(ui, |ui| {
