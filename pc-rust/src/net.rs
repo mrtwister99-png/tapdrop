@@ -1,6 +1,6 @@
 //! Síť: zjištění IP adresy a mDNS reklama.
 
-use crate::state::Shared;
+use crate::state::{Found, Shared};
 use std::sync::Arc;
 
 pub fn local_ip(shared: &Shared) -> String {
@@ -35,7 +35,8 @@ pub fn start_mdns(shared: &Arc<Shared>) -> Option<mdns_sd::ServiceDaemon> {
     let ip = local_ip(shared);
     let host = hostname::get().map(|h| h.to_string_lossy().to_string()).unwrap_or_else(|_| "tapdrop".into());
     let host = format!("{}.local.", host.replace(' ', "-"));
-    let props = [("id", id.as_str()), ("v", crate::state::VERSION)];
+    let name = crate::peer::my_name();
+    let props = [("id", id.as_str()), ("v", crate::state::VERSION), ("name", name.as_str())];
     match mdns_sd::ServiceInfo::new("_tapdrop._tcp.local.", &format!("TapDrop-{id}"), &host, ip.as_str(), port, &props[..]) {
         Ok(info) => {
             let info = info.enable_addr_auto();
@@ -46,5 +47,39 @@ pub fn start_mdns(shared: &Arc<Shared>) -> Option<mdns_sd::ServiceDaemon> {
         }
         Err(e) => tracing::warn!("mDNS info: {e}"),
     }
+    match daemon.browse("_tapdrop._tcp.local.") {
+        Ok(rx) => {
+            let s = shared.clone();
+            shared.spawn(async move {
+                while let Ok(ev) = rx.recv_async().await {
+                    on_mdns_event(&s, &id, ev);
+                }
+            });
+        }
+        Err(e) => tracing::warn!("mDNS hledání notebooků: {e}"),
+    }
     Some(daemon)
+}
+
+/// Udržuje seznam ostatních notebooků s TapDropem v síti.
+fn on_mdns_event(s: &Shared, my_id: &str, ev: mdns_sd::ServiceEvent) {
+    match ev {
+        mdns_sd::ServiceEvent::ServiceResolved(info) => {
+            let Some(id) = info.get_property_val_str("id").filter(|id| *id != my_id) else { return };
+            let mut hosts: Vec<String> = info.get_addresses_v4().iter().map(|a| a.to_string()).collect();
+            // adresa ze stejné sítě první; virtuální adaptéry (WSL, VPN…) až pak
+            let me = local_ip(s);
+            hosts.sort_by_key(|h| std::cmp::Reverse(h.split('.').zip(me.split('.')).take_while(|(a, b)| a == b).count()));
+            if hosts.is_empty() {
+                return;
+            }
+            let name = info.get_property_val_str("name").unwrap_or(id).to_string();
+            s.lock().found.insert(id.to_string(), Found { name, hosts, port: info.get_port() });
+        }
+        mdns_sd::ServiceEvent::ServiceRemoved(_, full) => {
+            s.lock().found.retain(|id, _| !full.starts_with(&format!("TapDrop-{id}.")));
+        }
+        _ => return,
+    }
+    s.repaint();
 }

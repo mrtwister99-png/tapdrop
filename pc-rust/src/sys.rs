@@ -44,9 +44,23 @@ pub fn win_show() {
 #[cfg(not(windows))]
 pub fn win_show() {}
 
+/// Otevře složku a soubor v ní označí. Když už soubor neexistuje, otevře aspoň složku.
+#[cfg(windows)]
 pub fn reveal(path: &Path) {
-    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    use std::os::windows::process::CommandExt;
+    // Průzkumník nerozumí lomítkům „/“
+    let path = &std::path::PathBuf::from(path.to_string_lossy().replace('/', "\\"));
+    if !path.exists() {
+        if let Some(dir) = path.parent() {
+            open_dir(dir);
+        }
+        return;
+    }
+    // uvozovky musí být jen kolem cesty, jinak Průzkumník u cest s mezerou otevře Dokumenty
+    let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
 }
+#[cfg(not(windows))]
+pub fn reveal(_path: &Path) {}
 
 pub fn open_dir(path: &Path) {
     let _ = std::process::Command::new("explorer").arg(path).spawn();

@@ -4,10 +4,36 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_PORT: u16 = 8765;
+
+/// Spárovaný druhý notebook. Token je společný jen pro tuhle dvojici.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Peer {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub token: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PeerState {
+    Online,
+    Offline,
+    /// Druhá strana párování zrušila.
+    Rejected,
+}
+
+/// Notebook nalezený v síti přes mDNS.
+#[derive(Clone)]
+pub struct Found {
+    pub name: String,
+    pub hosts: Vec<String>,
+    pub port: u16,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -21,6 +47,7 @@ pub struct Config {
     pub win_w: f32,
     pub win_h: f32,
     pub last_folder: Option<PathBuf>,
+    pub peers: Vec<Peer>,
 }
 
 impl Default for Config {
@@ -35,6 +62,7 @@ impl Default for Config {
             win_w: 980.0,
             win_h: 680.0,
             last_folder: None,
+            peers: vec![],
         }
     }
 }
@@ -48,6 +76,9 @@ pub struct QueueItem {
     /// true = uživatel klikl na „Odeslat“, telefon si soubor smí stáhnout.
     #[serde(default)]
     pub ready: bool,
+    /// Název notebooku, kam se soubor právě posílá.
+    #[serde(skip)]
+    pub sending: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -57,15 +88,21 @@ pub struct Received {
     pub size: u64,
     /// UNIX čas přijetí (sekundy)
     pub time: u64,
+    /// Název notebooku, ze kterého soubor přišel; None = z telefonu
+    #[serde(default)]
+    pub peer: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct HistoryEntry {
     pub name: String,
     pub size: u64,
-    /// true = z telefonu na PC, false = z PC do telefonu
+    /// true = přijato, false = odesláno (název zůstal kvůli starým souborům historie)
     pub from_phone: bool,
     pub time: u64,
+    /// Název druhého notebooku; None = telefon
+    #[serde(default)]
+    pub peer: Option<String>,
 }
 
 #[derive(Clone)]
@@ -85,12 +122,21 @@ pub struct Inner {
     pub odhoz_text: String,
     /// Poslední ověřený požadavek z telefonu: (IP, čas)
     pub phone_seen: Option<(String, std::time::Instant)>,
+    pub found: HashMap<String, Found>,
+    pub peer_states: HashMap<String, PeerState>,
+    pub pin: crate::peer::Pin,
+    /// Zpráva pro stavový řádek okna
+    pub notice: Option<String>,
+    /// Přijaté soubory, o kterých ještě nevyskočilo oznámení
+    pub arrived: Vec<Received>,
+    pub arrived_at: Option<std::time::Instant>,
 }
 
 pub struct Shared {
     inner: Mutex<Inner>,
     pub dir: PathBuf,
     ctx: Mutex<Option<eframe::egui::Context>>,
+    rt: OnceLock<tokio::runtime::Handle>,
 }
 
 pub fn gen_token() -> String {
@@ -116,6 +162,10 @@ pub fn default_download_dir() -> PathBuf {
 }
 
 pub fn config_dir() -> PathBuf {
+    // TAPDROP_DIR = druhá nezávislá instance na jednom PC (testování)
+    if let Some(d) = std::env::var_os("TAPDROP_DIR") {
+        return PathBuf::from(d);
+    }
     dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("TapDrop")
 }
 
@@ -198,7 +248,10 @@ fn save_json<T: Serialize>(path: &Path, v: &T) {
 
 impl Shared {
     pub fn load() -> Arc<Shared> {
-        let dir = config_dir();
+        Self::load_from(config_dir())
+    }
+
+    pub fn load_from(dir: PathBuf) -> Arc<Shared> {
         let _ = std::fs::create_dir_all(&dir);
         let config: Config = load_json(&dir.join("config.json")).unwrap_or_default();
         let mut queue: Vec<QueueItem> = load_json(&dir.join("queue.json")).unwrap_or_default();
@@ -206,9 +259,24 @@ impl Shared {
         let received: Vec<Received> = load_json(&dir.join("received.json")).unwrap_or_default();
         let history: Vec<HistoryEntry> = load_json(&dir.join("history.json")).unwrap_or_default();
         let s = Arc::new(Shared {
-            inner: Mutex::new(Inner { config, queue, received, history, progress: HashMap::new(), odhoz_text: String::new(), phone_seen: None }),
+            inner: Mutex::new(Inner {
+                config,
+                queue,
+                received,
+                history,
+                progress: HashMap::new(),
+                odhoz_text: String::new(),
+                phone_seen: None,
+                found: HashMap::new(),
+                peer_states: HashMap::new(),
+                pin: Default::default(),
+                notice: None,
+                arrived: vec![],
+                arrived_at: None,
+            }),
             dir,
             ctx: Mutex::new(None),
+            rt: OnceLock::new(),
         });
         s.save_config();
         s.save_queue();
@@ -231,6 +299,66 @@ impl Shared {
         if let Some(c) = self.ctx.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
             c.request_repaint();
         }
+    }
+
+    pub fn set_runtime(&self, h: tokio::runtime::Handle) {
+        let _ = self.rt.set(h);
+    }
+
+    /// Spustí síťovou úlohu na pozadí (z okna, které samo není v tokiu).
+    pub fn spawn(&self, f: impl std::future::Future<Output = ()> + Send + 'static) {
+        if let Some(h) = self.rt.get() {
+            h.spawn(f);
+        }
+    }
+
+    pub fn notify(&self, m: String) {
+        self.lock().notice = Some(m);
+        self.repaint();
+    }
+
+    pub fn peer(&self, id: &str) -> Option<Peer> {
+        self.lock().config.peers.iter().find(|p| p.id == id).cloned()
+    }
+
+    pub fn peer_state(&self, id: &str) -> PeerState {
+        self.lock().peer_states.get(id).copied().unwrap_or(PeerState::Offline)
+    }
+
+    pub fn set_peer_state(&self, id: &str, st: PeerState) {
+        if self.lock().peer_states.insert(id.to_string(), st) != Some(st) {
+            self.repaint();
+        }
+    }
+
+    pub fn set_peer_addr(&self, id: &str, host: &str, port: u16) {
+        {
+            let mut g = self.lock();
+            let Some(p) = g.config.peers.iter_mut().find(|p| p.id == id) else { return };
+            if p.host == host && p.port == port {
+                return;
+            }
+            p.host = host.to_string();
+            p.port = port;
+        }
+        self.save_config();
+    }
+
+    pub fn add_peer(&self, p: Peer) {
+        tracing::info!("Spárován notebook {} ({})", p.name, p.host);
+        {
+            let mut g = self.lock();
+            g.peer_states.insert(p.id.clone(), PeerState::Online);
+            g.config.peers.retain(|x| x.id != p.id);
+            g.config.peers.push(p);
+        }
+        self.save_config();
+        self.repaint();
+    }
+
+    pub fn remove_peer(&self, id: &str) {
+        self.lock().config.peers.retain(|p| p.id != id);
+        self.save_config();
     }
 
     pub fn token(&self) -> String {
@@ -284,7 +412,7 @@ impl Shared {
             if g.queue.iter().any(|q| q.path == path) {
                 return Ok(());
             }
-            g.queue.push(QueueItem { id: gen_id(), name, path: path.to_path_buf(), size: meta.len(), ready: false });
+            g.queue.push(QueueItem { id: gen_id(), name, path: path.to_path_buf(), size: meta.len(), ready: false, sending: None });
             if let Some(parent) = path.parent() {
                 g.config.last_folder = Some(parent.to_path_buf());
             }
@@ -297,17 +425,17 @@ impl Shared {
 
     /// Uvolní všechny připravené soubory telefonu (tlačítko „Odeslat do telefonu“).
     pub fn send_queue(&self) {
-        for q in self.lock().queue.iter_mut() {
+        for q in self.lock().queue.iter_mut().filter(|q| q.sending.is_none()) {
             q.ready = true;
         }
         self.save_queue();
         tracing::info!("Fronta odeslána telefonu");
     }
 
-    pub fn add_history(&self, name: &str, size: u64, from_phone: bool) {
+    pub fn add_history(&self, name: &str, size: u64, from_phone: bool, peer: Option<String>) {
         let h = {
             let mut g = self.lock();
-            g.history.insert(0, HistoryEntry { name: name.to_string(), size, from_phone, time: now_secs() });
+            g.history.insert(0, HistoryEntry { name: name.to_string(), size, from_phone, time: now_secs(), peer });
             g.history.truncate(1000);
             g.history.clone()
         };
@@ -320,9 +448,11 @@ impl Shared {
     }
 
     pub fn add_received(&self, r: Received) {
-        self.add_history(&r.name, r.size, true);
+        self.add_history(&r.name, r.size, true, r.peer.clone());
         {
             let mut g = self.lock();
+            g.arrived.push(r.clone());
+            g.arrived_at = Some(std::time::Instant::now());
             g.received.insert(0, r);
             g.received.truncate(300);
         }

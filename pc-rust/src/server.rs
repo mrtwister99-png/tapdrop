@@ -1,4 +1,4 @@
-//! HTTP server (Axum): /discover, /pending, /download/{id}, /ack/{id}, /upload, /upload/status
+//! HTTP server (Axum): /discover, /pending, /download/{id}, /ack/{id}, /upload, /upload/status, /odhoz, /peer/pair
 
 use crate::state::*;
 use axum::{
@@ -8,7 +8,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use futures_util::StreamExt;
 use serde_json::json;
@@ -39,6 +39,8 @@ pub async fn run(shared: S, listener: std::net::TcpListener) {
         .route("/odhoz", get(get_odhoz).put(put_odhoz))
         .layer(DefaultBodyLimit::disable())
         .layer(middleware::from_fn_with_state(shared.clone(), auth))
+        // bez tokenu – chrání ho kód zobrazený v okně
+        .route("/peer/pair", post(peer_pair))
         .with_state(shared);
     tracing::info!("HTTP server naslouchá na {:?}", listener.local_addr());
     if let Err(e) = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
@@ -72,20 +74,55 @@ fn ct_eq(a: &str, b: &str) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-async fn auth(State(s): State<S>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, req: Request, next: Next) -> Response {
-    let ok = req
-        .headers()
-        .get("x-tapdrop-token")
-        .and_then(|v| v.to_str().ok())
-        .map(|t| ct_eq(t, &s.token()))
-        .unwrap_or(false);
-    if ok {
+async fn auth(State(s): State<S>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, mut req: Request, next: Next) -> Response {
+    let token = req.headers().get("x-tapdrop-token").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let peer = s.lock().config.peers.iter().find(|p| ct_eq(&token, &p.token)).cloned();
+    if ct_eq(&token, &s.token()) {
         s.touch_phone(addr.ip().to_string());
+        req.extensions_mut().insert(Sender(None));
+        next.run(req).await
+    } else if let Some(p) = peer {
+        // notebook smí jen posílat; fronta pro telefon mu není přístupná
+        if !matches!(req.uri().path(), "/discover" | "/upload" | "/upload/status" | "/odhoz") {
+            return err(StatusCode::FORBIDDEN, "Jen pro telefon");
+        }
+        if s.peer_state(&p.id) != PeerState::Online {
+            // ozval se sám – známe jeho aktuální adresu, i když mDNS v síti nefunguje
+            s.set_peer_addr(&p.id, &addr.ip().to_string(), p.port);
+        }
+        req.extensions_mut().insert(Sender(Some(p.name)));
         next.run(req).await
     } else {
         tracing::warn!("Zamítnuto (401): {} {}", req.method(), req.uri().path());
         (StatusCode::UNAUTHORIZED, Json(json!({"error": "Špatný token"}))).into_response()
     }
+}
+
+/// Kdo požadavek poslal: None = telefon, Some = název notebooku.
+#[derive(Clone)]
+struct Sender(Option<String>);
+
+async fn peer_pair(State(s): State<S>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, Json(b): Json<serde_json::Value>) -> Response {
+    let port = b["port"].as_u64().and_then(|p| u16::try_from(p).ok());
+    let (Some(code), Some(id), Some(name), Some(port)) = (b["code"].as_str(), b["id"].as_str(), b["name"].as_str(), port) else {
+        return err(StatusCode::BAD_REQUEST, "Neplatný požadavek");
+    };
+    let my_id = {
+        let mut g = s.lock();
+        if id == g.config.notebook_id {
+            return err(StatusCode::BAD_REQUEST, "To je tenhle notebook, vyber ten druhý");
+        }
+        if let Err(e) = g.pin.check(code) {
+            tracing::warn!("Párování z {} zamítnuto: {e}", addr.ip());
+            return err(StatusCode::FORBIDDEN, e);
+        }
+        g.config.notebook_id.clone()
+    };
+    let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+    let token = gen_token();
+    s.add_peer(Peer { id: id.into(), name: name.clone(), host: addr.ip().to_string(), port, token: token.clone() });
+    s.notify(format!("Spárováno s notebookem {name}"));
+    Json(json!({"id": my_id, "name": crate::peer::my_name(), "token": token})).into_response()
 }
 
 fn err(code: StatusCode, msg: &str) -> Response {
@@ -94,7 +131,7 @@ fn err(code: StatusCode, msg: &str) -> Response {
 
 async fn discover(State(s): State<S>) -> Response {
     let id = s.lock().config.notebook_id.clone();
-    let name = hostname::get().map(|h| h.to_string_lossy().to_string()).unwrap_or_else(|_| "TapDrop".into());
+    let name = crate::peer::my_name();
     Json(json!({"id": id, "name": name, "version": VERSION})).into_response()
 }
 
@@ -133,9 +170,9 @@ async fn pending(State(s): State<S>) -> Response {
 }
 
 /// Při zahození odstraní záznam o průběhu (i když přenos selže uprostřed).
-struct ProgressGuard {
-    shared: S,
-    key: String,
+pub struct ProgressGuard {
+    pub shared: S,
+    pub key: String,
 }
 impl Drop for ProgressGuard {
     fn drop(&mut self) {
@@ -144,7 +181,7 @@ impl Drop for ProgressGuard {
     }
 }
 
-fn set_progress(s: &S, key: &str, name: &str, done: u64, total: u64, upload: bool) {
+pub fn set_progress(s: &S, key: &str, name: &str, done: u64, total: u64, upload: bool) {
     s.lock()
         .progress
         .insert(key.to_string(), Progress { name: name.to_string(), done, total, upload });
@@ -245,7 +282,7 @@ async fn ack(State(s): State<S>, AxPath(id): AxPath<String>) -> Response {
         item
     };
     if let Some(item) = removed {
-        s.add_history(&item.name, item.size, false);
+        s.add_history(&item.name, item.size, false, None);
         s.save_queue();
         s.repaint();
         tracing::info!("Potvrzeno staženo, odstraněno z fronty: {id}");
@@ -271,7 +308,7 @@ async fn upload_status(State(s): State<S>, Query(q): Query<HashMap<String, Strin
     Json(json!({"offset": off})).into_response()
 }
 
-async fn upload(State(s): State<S>, headers: HeaderMap, mut mp: Multipart) -> Response {
+async fn upload(State(s): State<S>, Extension(sender): Extension<Sender>, headers: HeaderMap, mut mp: Multipart) -> Response {
     let total = header_u64(&headers, "x-tapdrop-size").unwrap_or(0);
     let offset = header_u64(&headers, "x-tapdrop-offset").unwrap_or(0);
     loop {
@@ -314,7 +351,7 @@ async fn upload(State(s): State<S>, headers: HeaderMap, mut mp: Multipart) -> Re
         let _guard = ProgressGuard { shared: s.clone(), key: key.clone() };
         let mut written = offset;
         let mut field = field;
-        tracing::info!("Přijímám z telefonu: {name} (od {offset} z {total})");
+        tracing::info!("Přijímám: {name} (od {offset} z {total})");
         loop {
             match field.chunk().await {
                 Ok(Some(chunk)) => {
@@ -345,7 +382,7 @@ async fn upload(State(s): State<S>, headers: HeaderMap, mut mp: Multipart) -> Re
             return err(StatusCode::INTERNAL_SERVER_ERROR, "Nelze uložit soubor");
         }
         tracing::info!("Uloženo: {}", final_path.display());
-        s.add_received(Received { name: name.clone(), path: final_path, size: written, time: now_secs() });
+        s.add_received(Received { name: name.clone(), path: final_path, size: written, time: now_secs(), peer: sender.0 });
         return Json(json!({"ok": true, "name": name, "size": written})).into_response();
     }
 }

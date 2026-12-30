@@ -1,6 +1,6 @@
 //! Okno aplikace (egui): QR párování, drag & drop, fronty, nastavení, ikona v tray.
 
-use crate::{net, state::*, sys};
+use crate::{net, peer, state::*, sys};
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -73,6 +73,7 @@ fn make_icon(size: u32) -> Vec<u8> {
 enum Tab {
     Home,
     Odhoz,
+    Peers,
     History,
     Settings,
 }
@@ -98,6 +99,9 @@ struct TapDropApp {
     odhoz_remote: String,
     dir_edit: Option<String>,
     dir_edit_fresh: bool,
+    pair_target: Option<String>,
+    pair_ip: String,
+    pair_code: String,
 }
 
 impl TapDropApp {
@@ -126,6 +130,9 @@ impl TapDropApp {
             odhoz_remote: String::new(),
             dir_edit: None,
             dir_edit_fresh: false,
+            pair_target: None,
+            pair_ip: String::new(),
+            pair_code: String::new(),
         }
     }
 
@@ -143,7 +150,37 @@ fn phone_indicator(ui: &mut egui::Ui, phone: Option<String>) {
     let body = egui::Rect::from_center_size(rect.center() - Vec2::new(2.0, 0.0), Vec2::new(12.0, 20.0));
     p.rect_stroke(body, 3.0, Stroke::new(1.6, col));
     p.line_segment([body.center_bottom() - Vec2::new(2.0, 3.0), body.center_bottom() - Vec2::new(-2.0, 3.0)], Stroke::new(1.4, col));
-    // odznak vpravo dole
+    status_badge(p, rect, on, col);
+    let tip = match phone {
+        Some(ip) => format!("Aktuálně připojeno s telefonem ({ip})"),
+        None => "Telefon není připojen".to_string(),
+    };
+    resp.on_hover_text(tip);
+}
+
+/// Ikonka notebooku se stejným odznakem jako telefon. Vrací true po kliknutí.
+fn laptop_indicator(ui: &mut egui::Ui, peers: &[(String, bool)]) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(32.0, 26.0), egui::Sense::click());
+    let p = ui.painter();
+    let on = peers.iter().any(|(_, online)| *online);
+    let col = if on { OK_GREEN } else { Color32::from_gray(120) };
+    let c = rect.center() - Vec2::new(2.0, 0.0);
+    let screen = egui::Rect::from_center_size(c - Vec2::new(0.0, 2.0), Vec2::new(19.0, 13.0));
+    p.rect_stroke(screen, 2.0, Stroke::new(1.6_f32, col));
+    let y = screen.bottom() + 3.5;
+    p.line_segment([egui::pos2(c.x - 13.0, y), egui::pos2(c.x + 13.0, y)], Stroke::new(2.2_f32, col));
+    status_badge(p, rect, on, col);
+    let tip = if peers.is_empty() {
+        "Žádný spárovaný notebook – klikni a spáruj ho".to_string()
+    } else {
+        let line = |(name, online): &(String, bool)| format!("{name}: {}", if *online { "připojen" } else { "nepřipojen" });
+        peers.iter().map(line).collect::<Vec<_>>().join("\n")
+    };
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+}
+
+/// Odznak vpravo dole: odškrtnutí = připojeno, pomlčka = nepřipojeno.
+fn status_badge(p: &egui::Painter, rect: egui::Rect, on: bool, col: Color32) {
     let c = rect.right_bottom() - Vec2::new(6.0, 6.0);
     p.circle_filled(c, 6.0, col);
     let w = Stroke::new(1.6, Color32::WHITE);
@@ -153,11 +190,6 @@ fn phone_indicator(ui: &mut egui::Ui, phone: Option<String>) {
     } else {
         p.line_segment([c + Vec2::new(-3.0, 0.0), c + Vec2::new(3.0, 0.0)], w);
     }
-    let tip = match phone {
-        Some(ip) => format!("Aktuálně připojeno s telefonem ({ip})"),
-        None => "Nepřipojeno".to_string(),
-    };
-    resp.on_hover_text(tip);
 }
 
 fn setup_style(ctx: &egui::Context) {
@@ -345,6 +377,11 @@ impl eframe::App for TapDropApp {
             ctx.request_repaint_after(Duration::from_secs(2));
         }
 
+        let notice = self.shared.lock().notice.take();
+        if let Some(m) = notice {
+            self.say(m);
+        }
+
         let odhoz_remote = self.shared.odhoz_text();
         if odhoz_remote != self.odhoz_remote {
             self.odhoz_remote = odhoz_remote.clone();
@@ -364,13 +401,19 @@ impl eframe::App for TapDropApp {
             ui.horizontal(|ui| {
                 ui.heading(RichText::new("TapDrop").color(ACCENT).strong());
                 ui.add_space(12.0);
-                ui.label(RichText::new("● Běží").color(OK_GREEN).strong());
+                ui.label(RichText::new("• Běží").color(OK_GREEN).strong());
                 ui.label(RichText::new(format!("{}:{}", self.ip, cfg.port)).monospace());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.selectable_value(&mut self.tab, Tab::Settings, "Nastavení");
                     ui.selectable_value(&mut self.tab, Tab::History, "Historie");
+                    ui.selectable_value(&mut self.tab, Tab::Peers, "Notebooky");
                     ui.selectable_value(&mut self.tab, Tab::Odhoz, "Odhoz");
                     ui.selectable_value(&mut self.tab, Tab::Home, "Přehled");
+                    let peers: Vec<(String, bool)> =
+                        cfg.peers.iter().map(|p| (p.name.clone(), self.shared.peer_state(&p.id) == PeerState::Online)).collect();
+                    if laptop_indicator(ui, &peers) {
+                        self.tab = Tab::Peers;
+                    }
                     phone_indicator(ui, self.shared.connected_phone());
                 });
             });
@@ -424,7 +467,8 @@ impl eframe::App for TapDropApp {
 
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
             Tab::Home => self.home(ui, ctx, hovering, &cfg, &queue, &received, &progress, &mut actions),
-            Tab::Odhoz => self.odhoz_tab(ui, ctx),
+            Tab::Odhoz => self.odhoz_tab(ui, ctx, &cfg),
+            Tab::Peers => self.peers_tab(ui, &cfg),
             Tab::History => self.history_tab(ui, &history),
             Tab::Settings => self.settings(ui, &cfg),
         });
@@ -484,19 +528,19 @@ impl TapDropApp {
         ui.painter().text(
             rect.center() - Vec2::new(0.0, 14.0),
             egui::Align2::CENTER_CENTER,
-            "Přetáhni sem soubory pro telefon",
+            "Přetáhni sem soubory",
             egui::FontId::proportional(22.0),
             Color32::WHITE,
         );
         ui.painter().text(
             rect.center() + Vec2::new(0.0, 18.0),
             egui::Align2::CENTER_CENTER,
-            "nebo klikni a vyber je · telefon je dostane po kliknutí na Odeslat",
+            "nebo klikni a vyber je · odejdou až po kliknutí na Odeslat",
             egui::FontId::proportional(14.0),
             Color32::GRAY,
         );
         if resp.clicked() {
-            let mut d = rfd::FileDialog::new().set_title("Vyber soubory pro telefon");
+            let mut d = rfd::FileDialog::new().set_title("Vyber soubory k odeslání");
             if let Some(f) = &cfg.last_folder {
                 d = d.set_directory(f);
             }
@@ -513,25 +557,37 @@ impl TapDropApp {
         ui.columns(2, |cols| {
             // --- čeká na stažení
             let ui = &mut cols[0];
-            ui.label(RichText::new(format!("Soubory pro telefon ({})", queue.len())).strong().size(16.0));
-            let unsent = queue.iter().filter(|q| !q.ready).count();
+            ui.label(RichText::new(format!("Soubory k odeslání ({})", queue.len())).strong().size(16.0));
+            let unsent = queue.iter().filter(|q| !q.ready && q.sending.is_none()).count();
             if unsent > 0 {
                 let btn = egui::Button::new(RichText::new(format!("Odeslat do telefonu ({unsent})")).color(Color32::WHITE).strong())
                     .fill(ACCENT);
                 if ui.add_sized([ui.available_width(), 36.0], btn).clicked() {
                     self.shared.send_queue();
                 }
+                for p in &cfg.peers {
+                    let on = self.shared.peer_state(&p.id) == PeerState::Online;
+                    let text = if on { format!("Odeslat do {} ({unsent})", p.name) } else { format!("{} není připojen", p.name) };
+                    let btn = egui::Button::new(RichText::new(text).color(Color32::WHITE).strong()).fill(OK_GREEN.gamma_multiply(0.75));
+                    if wide_button(ui, on, btn) {
+                        self.shared.spawn(peer::send_queue(self.shared.clone(), p.id.clone()));
+                    }
+                }
             }
             egui::ScrollArea::vertical().id_salt("q").show(ui, |ui| {
                 if queue.is_empty() {
-                    empty_state(ui, "Fronta je prázdná", "Přetáhni sem soubory a klikni na „Odeslat do telefonu“.");
+                    empty_state(ui, "Fronta je prázdná", "Přetáhni sem soubory a klikni na „Odeslat“.");
                 }
                 for q in queue {
                     card(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(RichText::new(&q.name).strong());
-                                let state = if q.ready { "čeká na telefon" } else { "neodesláno" };
+                                let state = match &q.sending {
+                                    Some(n) => format!("odesílá se do {n}"),
+                                    None if q.ready => "čeká na telefon".into(),
+                                    None => "neodesláno".into(),
+                                };
                                 ui.label(RichText::new(format!("{} · {state}", human_size(q.size))).weak().small());
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -549,11 +605,11 @@ impl TapDropApp {
 
             // --- přijato
             let ui = &mut cols[1];
-            ui.label(RichText::new("Přijato z telefonu").strong().size(16.0));
+            ui.label(RichText::new("Přijato").strong().size(16.0));
             egui::ScrollArea::vertical().id_salt("r").show(ui, |ui| {
                 let uploads: Vec<&Progress> = progress.values().filter(|p| p.upload).collect();
                 if received.is_empty() && uploads.is_empty() {
-                    empty_state(ui, "Zatím nic nepřišlo", "V telefonu vyber soubor a stiskni „Odeslat do notebooku“.");
+                    empty_state(ui, "Zatím nic nepřišlo", "V telefonu nebo na druhém notebooku vyber soubor a pošli ho sem.");
                 }
                 for p in uploads {
                     card(ui, |ui| {
@@ -566,7 +622,7 @@ impl TapDropApp {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(RichText::new(&r.name).strong());
-                                ui.label(RichText::new(format!("{} · {}", human_size(r.size), ago(r.time))).weak().small());
+                                ui.label(RichText::new(format!("{} · {} · z {}", human_size(r.size), ago(r.time), r.peer.as_deref().unwrap_or("telefonu"))).weak().small());
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.small_button("Zobrazit").clicked() {
@@ -580,13 +636,13 @@ impl TapDropApp {
         });
     }
 
-    fn odhoz_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn odhoz_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cfg: &Config) {
         ui.label(RichText::new("Odhoz").strong().size(18.0));
-        ui.label(RichText::new("Text se synchronizuje s telefonem po napsání nebo načtení.").weak());
+        ui.label(RichText::new("Telefon si text načte sám tlačítkem. Na druhý notebook ho pošleš tlačítkem dole (přepíše tam původní text).").color(Color32::GRAY));
         ui.add_space(8.0);
 
         let response = ui.add_sized(
-            [ui.available_width(), (ui.available_height() - 58.0).max(200.0)],
+            [ui.available_width(), (ui.available_height() - 58.0 - 44.0 * cfg.peers.len() as f32).max(120.0)],
             egui::TextEdit::multiline(&mut self.odhoz_text)
                 .desired_rows(16)
                 .hint_text("Sem napiš text…"),
@@ -609,6 +665,112 @@ impl TapDropApp {
                 self.say("Text zkopírován");
             }
         });
+        for p in &cfg.peers {
+            let on = self.shared.peer_state(&p.id) == PeerState::Online;
+            let text = if on { format!("Odeslat text do {}", p.name) } else { format!("{} není připojen", p.name) };
+            let btn = egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT);
+            if wide_button(ui, on, btn) {
+                let (s, id, name, text) = (self.shared.clone(), p.id.clone(), p.name.clone(), self.odhoz_text.clone());
+                self.shared.spawn(async move {
+                    match peer::send_text(&s, &id, &text).await {
+                        Ok(()) => s.notify(format!("Text odeslán do {name}")),
+                        Err(e) => s.notify(format!("Text se nepodařilo odeslat – {e}")),
+                    }
+                });
+            }
+        }
+    }
+
+    fn peers_tab(&mut self, ui: &mut egui::Ui, cfg: &Config) {
+        // kód platí jen dokud je opravdu vidět
+        let (code, mut found) = {
+            let mut g = self.shared.lock();
+            let code = if HIDDEN.load(Ordering::SeqCst) { String::new() } else { g.pin.show() };
+            (code, g.found.clone().into_iter().collect::<Vec<_>>())
+        };
+        found.retain(|(id, _)| !cfg.peers.iter().any(|p| p.id == *id && self.shared.peer_state(id) != PeerState::Rejected));
+        found.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+
+        egui::ScrollArea::vertical().id_salt("p").show(ui, |ui| {
+            ui.label(RichText::new("Notebooky").strong().size(18.0));
+            for p in &cfg.peers {
+                card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (txt, col) = match self.shared.peer_state(&p.id) {
+                            PeerState::Online => ("• připojen", OK_GREEN),
+                            PeerState::Offline => ("• nepřipojen", Color32::GRAY),
+                            PeerState::Rejected => ("• párování na druhé straně zrušeno", Color32::from_rgb(240, 180, 80)),
+                        };
+                        ui.label(RichText::new(&p.name).strong());
+                        ui.label(RichText::new(txt).color(col));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Odebrat").clicked() {
+                                self.shared.remove_peer(&p.id);
+                            }
+                            ui.label(RichText::new(&p.host).monospace().weak());
+                        });
+                    });
+                });
+            }
+
+            card(ui, |ui| {
+                ui.label(RichText::new("Kód tohoto notebooku").strong());
+                ui.label(RichText::new(&code).monospace().size(34.0).color(Color32::WHITE));
+                ui.label(RichText::new("Opiš ho na druhém notebooku. Stačí spárovat z jedné strany, posílat pak jde oběma směry.").color(Color32::GRAY));
+            });
+
+            card(ui, |ui| {
+                ui.label(RichText::new("Připojit druhý notebook").strong());
+                ui.label(RichText::new("1. Na druhém notebooku otevři TapDrop a záložku Notebooky.  2. Vyber ho tady.  3. Napiš jeho kód.").color(Color32::GRAY));
+                if found.is_empty() {
+                    ui.label(RichText::new("Zatím jsem v síti žádný další nenašel – můžeš zadat jeho IP (je nahoře v jeho okně).").color(Color32::GRAY));
+                }
+                for (id, f) in &found {
+                    let text = format!("{}  ({})", f.name, f.hosts[0]);
+                    if ui.radio(self.pair_target.as_ref() == Some(id), text).clicked() {
+                        self.pair_target = Some(id.clone());
+                        self.pair_ip.clear();
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.label("IP:");
+                    let ip = ui.add(egui::TextEdit::singleline(&mut self.pair_ip).desired_width(150.0).hint_text("jen když není v seznamu"));
+                    if ip.changed() {
+                        self.pair_target = None;
+                    }
+                    ui.label("Kód:");
+                    ui.add(egui::TextEdit::singleline(&mut self.pair_code).desired_width(80.0).hint_text("6 číslic"));
+                    if ui.add(egui::Button::new(RichText::new("Spárovat").color(Color32::WHITE)).fill(ACCENT)).clicked() {
+                        let code: String = self.pair_code.chars().filter(|c| c.is_ascii_digit()).collect();
+                        let picked = found.iter().find(|(id, _)| self.pair_target.as_ref() == Some(id));
+                        let ip = self.pair_ip.trim();
+                        let target = match picked {
+                            Some((_, f)) => Some((f.hosts.clone(), f.port)),
+                            None if ip.is_empty() => None,
+                            None => match ip.split_once(':') {
+                                Some((h, p)) => p.parse().ok().map(|p| (vec![h.to_string()], p)),
+                                None => Some((vec![ip.to_string()], DEFAULT_PORT)),
+                            },
+                        };
+                        match target {
+                            None => self.say("Nejdřív vyber notebook ze seznamu, nebo napiš jeho IP."),
+                            Some(_) if code.len() != 6 => self.say("Kód má 6 číslic."),
+                            Some((hosts, port)) => {
+                                self.pair_code.clear();
+                                self.say("Páruju…");
+                                let s = self.shared.clone();
+                                self.shared.spawn(async move {
+                                    match peer::pair(&s, hosts, port, &code).await {
+                                        Ok(name) => s.notify(format!("Spárováno s notebookem {name}")),
+                                        Err(e) => s.notify(e),
+                                    }
+                                });
+                            }
+                        }
+                    }
+                });
+            });
+        });
     }
 
     fn history_tab(&mut self, ui: &mut egui::Ui, history: &[HistoryEntry]) {
@@ -622,12 +784,13 @@ impl TapDropApp {
         });
         egui::ScrollArea::vertical().id_salt("h").show(ui, |ui| {
             if history.is_empty() {
-                empty_state(ui, "Historie je prázdná", "Zde uvidíš všechny soubory poslané do telefonu i přijaté z telefonu.");
+                empty_state(ui, "Historie je prázdná", "Zde uvidíš všechny odeslané i přijaté soubory.");
             }
             for h in history {
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let (txt, col) = if h.from_phone { ("↓ z telefonu", OK_GREEN) } else { ("↑ do telefonu", ACCENT) };
+                        let who = h.peer.as_deref().unwrap_or("telefonu");
+                        let (txt, col) = if h.from_phone { (format!("↓ z {who}"), OK_GREEN) } else { (format!("↑ do {who}"), ACCENT) };
                         ui.label(RichText::new(txt).color(col).strong());
                         ui.vertical(|ui| {
                             ui.label(RichText::new(&h.name).strong());
@@ -766,6 +929,11 @@ impl TapDropApp {
             });
         });
     }
+}
+
+fn wide_button(ui: &mut egui::Ui, enabled: bool, btn: egui::Button<'_>) -> bool {
+    let size = [ui.available_width(), 36.0];
+    ui.add_enabled_ui(enabled, |ui| ui.add_sized(size, btn.truncate()).clicked()).inner
 }
 
 fn bar(ui: &mut egui::Ui, p: &Progress) {

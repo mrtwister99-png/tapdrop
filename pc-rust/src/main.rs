@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod net;
+mod notify;
+mod peer;
 mod server;
 mod state;
 mod sys;
@@ -41,8 +43,11 @@ fn main() {
             return;
         }
     };
+    shared.set_runtime(rt.handle().clone());
     let s2 = shared.clone();
     rt.spawn(async move { server::run(s2, listener).await });
+    rt.spawn(peer::watch(shared.clone()));
+    rt.spawn(notify::watch(shared.clone()));
 
     // mDNS reklama _tapdrop._tcp.local.
     let _mdns = net::start_mdns(&shared);
