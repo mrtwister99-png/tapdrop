@@ -20,6 +20,7 @@ const PIN_LOCK: Duration = Duration::from_secs(60);
 const SHORT: Duration = Duration::from_secs(6);
 const STALL: Duration = Duration::from_secs(30);
 const SEND_ATTEMPTS: u32 = 5;
+const RECONNECT_TIME: Duration = Duration::from_secs(12);
 
 #[derive(Default)]
 pub struct Pin {
@@ -175,6 +176,58 @@ pub async fn watch(s: Arc<Shared>) {
         futures_util::future::join_all(peers.iter().map(|p| refresh(&s, p))).await;
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
+}
+
+/// Tlačítko „Obnovit spojení“: znovu spustí hledání v síti a hned zkouší všechny spárované notebooky.
+pub async fn reconnect(s: Arc<Shared>) {
+    if std::mem::replace(&mut s.lock().reconnecting, true) {
+        return;
+    }
+    tracing::info!("Obnovuji spojení");
+    s.repaint();
+    crate::net::restart_mdns(&s).await;
+    find_peers(&s, RECONNECT_TIME).await;
+    let msg = reconnect_result(&s);
+    tracing::info!("{msg}");
+    s.lock().reconnecting = false;
+    s.notify(msg);
+}
+
+/// Zkouší spárované notebooky, dokud se neozvou všechny nebo nevyprší čas.
+async fn find_peers(s: &Arc<Shared>, limit: Duration) {
+    let start = Instant::now();
+    loop {
+        let peers = s.lock().config.peers.clone();
+        futures_util::future::join_all(peers.iter().map(|p| refresh(s, p))).await;
+        if peers.iter().all(|p| s.peer_state(&p.id) == PeerState::Online) || start.elapsed() > limit {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+fn reconnect_result(s: &Shared) -> String {
+    let peers = s.lock().config.peers.clone();
+    let names = |st: PeerState| {
+        let v: Vec<String> = peers.iter().filter(|p| s.peer_state(&p.id) == st).map(|p| p.name.clone()).collect();
+        (!v.is_empty()).then(|| v.join(", "))
+    };
+    let mut out = vec![];
+    if let Some(n) = names(PeerState::Online) {
+        out.push(format!("Připojeno: {n}."));
+    }
+    if let Some(n) = names(PeerState::Offline) {
+        out.push(format!("Neodpovídá: {n} – musí být zapnutý, mít spuštěný TapDrop a být na stejné WiFi."));
+    }
+    if let Some(n) = names(PeerState::Rejected) {
+        out.push(format!("Párování zrušeno: {n} – spáruj ho znovu."));
+    }
+    // telefon se připojuje sám, z PC ho zavolat nejde
+    out.push(match s.connected_phone() {
+        Some(_) => "Telefon je připojen.".into(),
+        None => "Telefon není připojen – otevři v něm TapDrop a klikni na „Připojit znovu“.".into(),
+    });
+    out.join(" ")
 }
 
 pub async fn send_text(s: &Arc<Shared>, peer_id: &str, text: &str) -> Result<(), String> {
@@ -417,6 +470,30 @@ mod tests {
         assert_eq!(status(&p, "/discover").await, 401);
         refresh(&b, &p).await;
         assert_eq!(b.peer_state(&p.id), PeerState::Rejected);
+    }
+
+    #[tokio::test]
+    async fn reconnect_finds_peer_on_new_address() {
+        let (a, b) = paired().await;
+        let (a_id, good) = (id(&a), b.peer(&id(&a)).unwrap().port);
+        // na staré adrese už nikdo není
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        b.set_peer_addr(&a_id, "127.0.0.1", dead);
+        find_peers(&b, Duration::ZERO).await;
+        assert_eq!(b.peer_state(&a_id), PeerState::Offline);
+        assert!(reconnect_result(&b).contains("Neodpovídá"));
+
+        // novou adresu ohlásí mDNS až během hledání
+        let b2 = b.clone();
+        let a_id2 = a_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            b2.lock().found.insert(a_id2, Found { name: "a".into(), hosts: vec!["127.0.0.1".into()], port: good });
+        });
+        find_peers(&b, Duration::from_secs(20)).await;
+        assert_eq!(b.peer_state(&a_id), PeerState::Online);
+        assert_eq!(b.peer(&a_id).unwrap().port, good);
+        assert!(reconnect_result(&b).contains("Připojeno"));
     }
 
     #[tokio::test]

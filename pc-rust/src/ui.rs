@@ -136,6 +136,11 @@ impl TapDropApp {
         }
     }
 
+    fn reconnect(&mut self) {
+        self.say("Obnovuji spojení…");
+        self.shared.spawn(peer::reconnect(self.shared.clone()));
+    }
+
     fn say(&mut self, m: impl Into<String>) {
         self.status_msg = Some((m.into(), Instant::now()));
     }
@@ -177,6 +182,30 @@ fn laptop_indicator(ui: &mut egui::Ui, peers: &[(String, bool)]) -> bool {
         peers.iter().map(line).collect::<Vec<_>>().join("\n")
     };
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+}
+
+/// Kulatá šipka „Obnovit spojení“; během obnovování se točí. Vrací true po kliknutí.
+fn refresh_button(ui: &mut egui::Ui, busy: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(28.0, 26.0), egui::Sense::click());
+    let col = if resp.hovered() || busy { Color32::WHITE } else { Color32::from_gray(180) };
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 6.0, Color32::from_gray(55));
+    }
+    let turn = if busy {
+        ui.ctx().request_repaint_after(Duration::from_millis(40));
+        ui.input(|i| (i.time * 5.0) % std::f64::consts::TAU) as f32
+    } else {
+        0.0
+    };
+    let (c, r) = (rect.center(), 7.5_f32);
+    let at = |a: f32, r: f32| c + Vec2::angled(a) * r;
+    let end = turn + 5.0;
+    let arc: Vec<egui::Pos2> = (0..=24).map(|i| at(turn + 5.0 * i as f32 / 24.0, r)).collect();
+    ui.painter().add(egui::Shape::line(arc, Stroke::new(1.8_f32, col)));
+    let tip = vec![at(end + 0.55, r), at(end - 0.05, r + 4.0), at(end - 0.05, r - 4.0)];
+    ui.painter().add(egui::Shape::convex_polygon(tip, col, Stroke::NONE));
+    let text = if busy { "Obnovuji spojení…" } else { "Obnovit spojení" };
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(text).clicked() && !busy
 }
 
 /// Odznak vpravo dole: odškrtnutí = připojeno, pomlčka = nepřipojeno.
@@ -415,13 +444,17 @@ impl eframe::App for TapDropApp {
                         self.tab = Tab::Peers;
                     }
                     phone_indicator(ui, self.shared.connected_phone());
+                    let busy = self.shared.lock().reconnecting;
+                    if refresh_button(ui, busy) {
+                        self.reconnect();
+                    }
                 });
             });
             ui.add_space(6.0);
         });
 
         if let Some((m, t)) = &self.status_msg {
-            if t.elapsed() > Duration::from_secs(6) {
+            if t.elapsed() > Duration::from_secs(if m.len() > 80 { 12 } else { 6 }) {
                 self.status_msg = None;
             } else {
                 let m = m.clone();
@@ -567,9 +600,13 @@ impl TapDropApp {
                 }
                 for p in &cfg.peers {
                     let on = self.shared.peer_state(&p.id) == PeerState::Online;
-                    let text = if on { format!("Odeslat do {} ({unsent})", p.name) } else { format!("{} není připojen", p.name) };
+                    if !on {
+                        self.offline_button(ui, &p.name);
+                        continue;
+                    }
+                    let text = format!("Odeslat do {} ({unsent})", p.name);
                     let btn = egui::Button::new(RichText::new(text).color(Color32::WHITE).strong()).fill(OK_GREEN.gamma_multiply(0.75));
-                    if wide_button(ui, on, btn) {
+                    if wide_button(ui, true, btn) {
                         self.shared.spawn(peer::send_queue(self.shared.clone(), p.id.clone()));
                     }
                 }
@@ -667,9 +704,12 @@ impl TapDropApp {
         });
         for p in &cfg.peers {
             let on = self.shared.peer_state(&p.id) == PeerState::Online;
-            let text = if on { format!("Odeslat text do {}", p.name) } else { format!("{} není připojen", p.name) };
-            let btn = egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(ACCENT);
-            if wide_button(ui, on, btn) {
+            if !on {
+                self.offline_button(ui, &p.name);
+                continue;
+            }
+            let btn = egui::Button::new(RichText::new(format!("Odeslat text do {}", p.name)).color(Color32::WHITE)).fill(ACCENT);
+            if wide_button(ui, true, btn) {
                 let (s, id, name, text) = (self.shared.clone(), p.id.clone(), p.name.clone(), self.odhoz_text.clone());
                 self.shared.spawn(async move {
                     match peer::send_text(&s, &id, &text).await {
@@ -678,6 +718,15 @@ impl TapDropApp {
                     }
                 });
             }
+        }
+    }
+
+    /// Místo tlačítka Odeslat, když notebook není připojen.
+    fn offline_button(&mut self, ui: &mut egui::Ui, name: &str) {
+        let busy = self.shared.lock().reconnecting;
+        let text = if busy { format!("Hledám {name}…") } else { format!("{name} není připojen – obnovit spojení") };
+        if wide_button(ui, !busy, egui::Button::new(text)) {
+            self.reconnect();
         }
     }
 
@@ -692,7 +741,16 @@ impl TapDropApp {
         found.sort_by(|a, b| a.1.name.cmp(&b.1.name));
 
         egui::ScrollArea::vertical().id_salt("p").show(ui, |ui| {
-            ui.label(RichText::new("Notebooky").strong().size(18.0));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Notebooky").strong().size(18.0));
+                let busy = self.shared.lock().reconnecting;
+                let text = if busy { "Obnovuji spojení…" } else { "Obnovit spojení" };
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_enabled(!busy, egui::Button::new(text)).clicked() {
+                        self.reconnect();
+                    }
+                });
+            });
             for p in &cfg.peers {
                 card(ui, |ui| {
                     ui.horizontal(|ui| {

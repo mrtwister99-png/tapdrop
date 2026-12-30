@@ -20,12 +20,21 @@ pub fn pair_uri(shared: &Shared) -> String {
     )
 }
 
-pub fn start_mdns(shared: &Arc<Shared>) -> Option<mdns_sd::ServiceDaemon> {
+/// Ukončí staré hledání v síti a spustí nové (po změně WiFi nebo probuzení z uspání).
+pub async fn restart_mdns(shared: &Arc<Shared>) {
+    let old = shared.lock().mdns.take();
+    if let Some(done) = old.and_then(|d| d.shutdown().ok()) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), done.recv_async()).await;
+    }
+    start_mdns(shared);
+}
+
+pub fn start_mdns(shared: &Arc<Shared>) {
     let daemon = match mdns_sd::ServiceDaemon::new() {
         Ok(d) => d,
         Err(e) => {
             tracing::warn!("mDNS není dostupné: {e}");
-            return None;
+            return;
         }
     };
     let (id, port) = {
@@ -58,7 +67,7 @@ pub fn start_mdns(shared: &Arc<Shared>) -> Option<mdns_sd::ServiceDaemon> {
         }
         Err(e) => tracing::warn!("mDNS hledání notebooků: {e}"),
     }
-    Some(daemon)
+    shared.lock().mdns = Some(daemon);
 }
 
 /// Udržuje seznam ostatních notebooků s TapDropem v síti.

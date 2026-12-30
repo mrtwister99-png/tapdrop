@@ -130,6 +130,9 @@ pub struct Inner {
     /// Přijaté soubory, o kterých ještě nevyskočilo oznámení
     pub arrived: Vec<Received>,
     pub arrived_at: Option<std::time::Instant>,
+    /// Právě běží obnovení spojení (tlačítko v okně)
+    pub reconnecting: bool,
+    pub mdns: Option<mdns_sd::ServiceDaemon>,
 }
 
 pub struct Shared {
@@ -273,6 +276,8 @@ impl Shared {
                 notice: None,
                 arrived: vec![],
                 arrived_at: None,
+                reconnecting: false,
+                mdns: None,
             }),
             dir,
             ctx: Mutex::new(None),

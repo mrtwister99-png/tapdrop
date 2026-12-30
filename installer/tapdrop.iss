@@ -2,7 +2,7 @@
 ; Sestavení: ISCC.exe installer\tapdrop.iss   ->  dist\TapDrop-Setup.exe
 
 #define AppName "TapDrop"
-#define AppVersion "1.2.0"
+#define AppVersion "1.3.0"
 #define AppExe "TapDrop.exe"
 
 [Setup]

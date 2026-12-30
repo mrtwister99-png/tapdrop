@@ -50,7 +50,7 @@ fn main() {
     rt.spawn(notify::watch(shared.clone()));
 
     // mDNS reklama _tapdrop._tcp.local.
-    let _mdns = net::start_mdns(&shared);
+    net::start_mdns(&shared);
 
     let start_hidden = std::env::args().any(|a| a == "--minimized");
     ui::run(shared.clone(), start_hidden);

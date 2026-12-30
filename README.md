@@ -63,6 +63,7 @@ Soubor `local.properties` s cestou k Android SDK si Android Studio vytvoří sam
 1. Na obou otevři záložku *Notebooky*.
 2. Na jednom vyber ten druhý ze seznamu (když tam není, napiš jeho IP), opiš kód, který druhý notebook ukazuje, a klikni na **Spárovat**. Stačí z jedné strany.
 3. Soubory: přetáhni je do okna a klikni na **Odeslat do <název notebooku>**. Text: záložka *Odhoz* → **Odeslat text do <název notebooku>** (přepíše text na druhé straně).
+4. Když spojení vypadne, klikni nahoře v okně na kulatou šipku (**Obnovit spojení**). Program znovu prohledá síť a připojí spárované notebooky, i když se jim změnila IP. Telefon má vlastní tlačítko **Připojit znovu**.
 
 **Sdílení z galerie:** v galerii nebo správci souborů označ soubory → **Sdílet** → **TapDrop**. Otevře se záložka *Odeslat* se soubory ve frontě, stačí stisknout „Odeslat do notebooku“. Sdílený text nebo odkaz se vloží do záložky *Odhoz*.
 
